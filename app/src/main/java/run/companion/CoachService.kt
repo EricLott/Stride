@@ -163,8 +163,17 @@ class CoachService : Service() {
                         "Allow precise location and reopen Coach to start by voice."
                     }
                     Tracker.startError.value=""
-                    if(!Tracker.standby.value) startForegroundService(intent) else startService(intent)
-                } else startService(intent)
+                    try {
+                        if(!Tracker.standby.value) startForegroundService(intent) else startService(intent)
+                    } catch (_: RuntimeException) {
+                        throw IllegalArgumentException("Open Stride on your phone to start a new workout.")
+                    }
+                } else {
+                    try { startService(intent) }
+                    catch (_: RuntimeException) {
+                        throw IllegalArgumentException("Open Stride on your phone to update the workout.")
+                    }
+                }
                 Unit
             } })
         val profileWatch = launch {

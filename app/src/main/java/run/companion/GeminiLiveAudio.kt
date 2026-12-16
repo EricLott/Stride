@@ -26,8 +26,16 @@ internal class GeminiStop(val reason: String) : Exception()
 internal fun geminiInputMatches(headset: Boolean, type: Int?) =
     if (headset) headsetInput(type) else type == AudioDeviceInfo.TYPE_BUILTIN_MIC
 
+internal interface LiveAudioSession {
+    fun checkPermission()
+    suspend fun stream(
+        send: (ByteArray, Int) -> Unit,
+        receive: suspend (ResearchSpeaker) -> Unit
+    )
+}
+
 /** One explicit route for both directions. Never stream during route negotiation. */
-internal class GeminiLiveAudio(private val context: Context, private val headset: Boolean) {
+internal class GeminiLiveAudio(private val context: Context, private val headset: Boolean) : LiveAudioSession {
     private val manager = context.getSystemService(AudioManager::class.java)
     private val attributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
@@ -37,7 +45,7 @@ internal class GeminiLiveAudio(private val context: Context, private val headset
         .setAudioAttributes(attributes)
         .setOnAudioFocusChangeListener { if (it < 0) lostFocus = true }.build()
 
-    fun checkPermission() {
+    override fun checkPermission() {
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
             throw GeminiStop("Allow microphone access to talk")
         if (manager.isMicrophoneMute) throw GeminiStop("Microphone muted in Android")
@@ -45,7 +53,7 @@ internal class GeminiLiveAudio(private val context: Context, private val headset
     }
 
     @Suppress("DEPRECATION")
-    suspend fun stream(
+    override suspend fun stream(
         send: (ByteArray, Int) -> Unit,
         receive: suspend (ResearchSpeaker) -> Unit
     ) {
@@ -106,7 +114,7 @@ internal class GeminiLiveAudio(private val context: Context, private val headset
                 val echo = runCatching { AcousticEchoCanceler.create(mic.audioSessionId) }.getOrNull()
                 try {
                     runCatching { echo?.setEnabled(true) }
-                    val speaker = ResearchSpeaker(track)
+                    val speaker = ResearchSpeaker(track, maxBufferFrames = 24_000L * 60)
                     try {
                         track.play()
                         mic.startRecording()

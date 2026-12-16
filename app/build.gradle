@@ -12,8 +12,8 @@ android {
         manifestPlaceholders = [strideAppLabel: separateInstall ? 'Stride R&D' : 'Stride']
         minSdk 28
         targetSdk 35
-        versionCode 21
-        versionName '0.21'
+        versionCode 22
+        versionName '1.0.0'
     }
     buildFeatures { compose true }
     composeOptions { kotlinCompilerExtensionVersion '1.5.15' }
@@ -31,6 +31,10 @@ dependencies {
 }
 dependencies { testImplementation 'junit:junit:4.13.2' }
 android.testOptions.unitTests.includeAndroidResources = true
+android.testOptions.unitTests.all {
+    maxHeapSize = '1536m'
+    forkEvery = 20
+}
 dependencies { testImplementation 'org.robolectric:robolectric:4.14.1' }
 dependencies { testImplementation 'androidx.compose.ui:ui-test-junit4:1.7.6' }
 dependencies { testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0' }

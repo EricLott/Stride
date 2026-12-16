@@ -101,6 +101,7 @@ internal class GeminiLiveTurns(
         if (input.isNotEmpty()) {
             if (newTurn) {
                 runnerText = ""
+                runnerCaption("")
                 newTurn = false
             }
             runnerText = (runnerText + input).takeLast(1600)
@@ -118,9 +119,12 @@ internal class GeminiLiveTurns(
                     if (cue != null && !dropAudio) queued = replyId to cue
                 }
                 if (!dropAudio) {
-                    if (!speaker.offer(ReplyAudio(replyId, "", null), audio)) throw IOException()
-                    if (!replying) status("Speaking")
-                    replying = true
+                    if (!speaker.offer(ReplyAudio(replyId, "", null), audio)) {
+                        dropAudio = true
+                    } else {
+                        if (!replying) status("Speaking")
+                        replying = true
+                    }
                 }
                 lastActivity = clock()
             }

@@ -204,11 +204,12 @@ internal class CoachTools(
         val run = live()
         val tracking = guidance()
         val recordId = UUID.nameUUIDFromBytes("stride:$sessionKey:$profile:$name:$id".toByteArray()).toString()
+        var claimedTurn: Long? = null
         fun claimTurn():String {
             val (turn,words)=transcript()
             require(turn>0 && words.isNotBlank() && actions[name]!=turn) { "Ask for a fresh spoken request. No change." }
             require(voiceIntent(name,a,words)) { "Please repeat the specific action you want. No change made." }
-            actions[name]=turn
+            claimedTurn=turn
             return words
         }
         suspend fun confirmed(proposal: CoachProposal): Boolean {
@@ -222,172 +223,177 @@ internal class CoachTools(
             checkCurrent()
             return true
         }
-        when (name) {
-            "set_run_alert","cancel_run_alert" -> {
-                val words=claimTurn()
-                require(live().id==run.id && guidance()===tracking)
-                return tracking.alerts.call(name,a,run,words)
-            }
-            "set_run_display" -> {
-                val old=store.runDisplay(profile)
-                val next=old.request(a)
-                if(!confirmed(CoachProposal("Change run display?",next.summary()))) return declined()
-                if(!store.saveRunDisplay(profile,old,next) || store.runDisplay(profile)!=next) return saved(false)
-                return next.json().put("result","Run display updated. "+next.summary())
-            }
-            "set_training_target" -> {
-                val period=LogPeriod.values().firstOrNull{ it.name.equals(a.getString("period"),true) }
-                    ?: return errorResult("Choose week, month or year.")
-                val m=a.intOrNull("meters")
-                val minutes=a.intOrNull("minutes")
-                val runs=a.intOrNull("runs")
-                require(listOfNotNull(m,minutes,runs).let{ it.isNotEmpty() && it.all { value -> value>0 } })
-                val label=listOfNotNull(m?.let{"$it m"},minutes?.let{"$it minutes"},runs?.let{"$it runs"}).joinToString()
-                if(!confirmed(CoachProposal("Set ${period.name.lowercase()} targets?",label))) return declined()
-                if(!store.updateTarget(profile,period,m?.let{(it/1000.0).toString()},minutes?.toString(),runs))return saved(false)
-                return message("Saved in Trail → Personal goals · ${period.name} · $label")
-            }
-            "control_workout" -> {
-                val action = a.getString("action").lowercase()
-                val allowed = when (run.status) {
-                    "Ready" -> setOf("start")
-                    "Running" -> setOf("pause","finish")
-                    "Paused" -> setOf("resume","finish")
-                    else -> emptySet()
+        suspend fun execute(): JSONObject {
+            when (name) {
+                "set_run_alert","cancel_run_alert" -> {
+                    val words=claimTurn()
+                    require(live().id==run.id && guidance()===tracking)
+                    return tracking.alerts.call(name,a,run,words)
                 }
-                require(action in allowed) { "Check the current workout state first." }
-                if (!confirmed(CoachProposal("Confirm tracking", "Current status: ${run.status}. ${if (action=="start") "Uses precise location while tracking." else ""}",
-                        action.replaceFirstChar { it.uppercase() }, workout = action))) return declined()
-                val expected = mapOf("start" to "Running","pause" to "Paused","resume" to "Running","finish" to "Ready")[action]
-                val changed = kotlinx.coroutines.withTimeoutOrNull(4000) {
-                    while (live().status != expected) {
-                        if(live().status=="Save failed" || (action=="start" && Tracker.startError.value.isNotBlank())) break
-                        kotlinx.coroutines.delay(100)
+                "set_run_display" -> {
+                    val old=store.runDisplay(profile)
+                    val next=old.request(a)
+                    if(!confirmed(CoachProposal("Change run display?",next.summary()))) return declined()
+                    if(!store.saveRunDisplay(profile,old,next) || store.runDisplay(profile)!=next) return saved(false)
+                    return next.json().put("result","Run display updated. "+next.summary())
+                }
+                "set_training_target" -> {
+                    val period=LogPeriod.values().firstOrNull{ it.name.equals(a.getString("period"),true) }
+                        ?: return errorResult("Choose week, month or year.")
+                    val m=a.intOrNull("meters")
+                    val minutes=a.intOrNull("minutes")
+                    val runs=a.intOrNull("runs")
+                    require(listOfNotNull(m,minutes,runs).let{ it.isNotEmpty() && it.all { value -> value>0 } })
+                    val label=listOfNotNull(m?.let{"$it m"},minutes?.let{"$it minutes"},runs?.let{"$it runs"}).joinToString()
+                    if(!confirmed(CoachProposal("Set ${period.name.lowercase()} targets?",label))) return declined()
+                    if(!store.updateTarget(profile,period,m?.let{(it/1000.0).toString()},minutes?.toString(),runs))return saved(false)
+                    return message("Saved in Trail → Personal goals · ${period.name} · $label")
+                }
+                "control_workout" -> {
+                    val action = a.getString("action").lowercase()
+                    val allowed = when (run.status) {
+                        "Ready" -> setOf("start")
+                        "Running" -> setOf("pause","finish")
+                        "Paused" -> setOf("resume","finish")
+                        else -> emptySet()
                     }
-                    true
+                    require(action in allowed) { "Check the current workout state first." }
+                    if (!confirmed(CoachProposal("Confirm tracking", "Current status: ${run.status}. ${if (action=="start") "Uses precise location while tracking." else ""}",
+                            action.replaceFirstChar { it.uppercase() }, workout = action))) return declined()
+                    val expected = mapOf("start" to "Running","pause" to "Paused","resume" to "Running","finish" to "Ready")[action]
+                    val changed = kotlinx.coroutines.withTimeoutOrNull(4000) {
+                        while (live().status != expected) {
+                            if(live().status=="Save failed" || (action=="start" && Tracker.startError.value.isNotBlank())) break
+                            kotlinx.coroutines.delay(100)
+                        }
+                        true
+                    }
+                    if(changed!=true || live().status!=expected || (action in setOf("pause","resume") && live().id!=run.id))
+                        return errorResult(if(action=="start") Tracker.startError.value.ifBlank{"Start not confirmed. Check location and open Stride."} else "Action not confirmed. Refresh workout status.")
+                    if(action=="finish" && store.history().first().none{it.id==run.id && it.status=="Finished"}) return saved(false)
+                    return workout().put("result",when(action) {
+                        "finish" -> "Workout saved in History."
+                        "start" -> "Tracking started. Wait for GPS before reporting pace."
+                        else -> "Tracking is $expected."
+                    })
                 }
-                if(changed!=true || live().status!=expected || (action in setOf("pause","resume") && live().id!=run.id))
-                    return errorResult(if(action=="start") Tracker.startError.value.ifBlank{"Start not confirmed. Check location and open Stride."} else "Action not confirmed. Refresh workout status.")
-                if(action=="finish" && store.history().first().none{it.id==run.id && it.status=="Finished"}) return saved(false)
-                return workout().put("result",when(action) {
-                    "finish" -> "Workout saved in History."
-                    "start" -> "Tracking started. Wait for GPS before reporting pace."
-                    else -> "Tracking is $expected."
-                })
-            }
-            "log_effort" -> {
-                val rating = a.getInt("rating")
-                require(rating in 1..10) { "How hard did that feel from one to ten?" }
-                val latest = requireNotNull(store.history().first().filter { it.status == "Finished" && it.id <= now() }.maxByOrNull { it.id }) {
-                    "Finish and save a workout first."
+                "log_effort" -> {
+                    val rating = a.getInt("rating")
+                    require(rating in 1..10) { "How hard did that feel from one to ten?" }
+                    val latest = requireNotNull(store.history().first().filter { it.status == "Finished" && it.id <= now() }.maxByOrNull { it.id }) {
+                        "Finish and save a workout first."
+                    }
+                    val prior = store.savedJournal(latest.id) ?: WorkoutJournalEntry(latest.id)
+                    val whenRun = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(latest.id))
+                    val detail = "$whenRun · ${latest.meters.toInt()} m\nEffort · " +
+                        (prior.exertion?.let { "$it → " } ?: "") + "$rating out of 10"
+                    if (!confirmed(CoachProposal("Save effort to your journal?",detail))) return declined()
+                    return saved(store.saveJournal(prior,prior.copy(exertion=rating)))
                 }
-                val prior = store.savedJournal(latest.id) ?: WorkoutJournalEntry(latest.id)
-                val whenRun = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(latest.id))
-                val detail = "$whenRun · ${latest.meters.toInt()} m\nEffort · " +
-                    (prior.exertion?.let { "$it → " } ?: "") + "$rating out of 10"
-                if (!confirmed(CoachProposal("Save effort to your journal?",detail))) return declined()
-                return saved(store.saveJournal(prior,prior.copy(exertion=rating)))
-            }
-            "plan_race" -> {
-                preview = null
-                val strategy = a.getString("strategy")
-                require(strategy in listOf("even","walk_jog_run")) { "Which pacing strategy?" }
-                val request = RaceRequest(a.getString("event"),a.getInt("seconds"),a.optString("origin"),a.optString("clock"),
-                    a.optInt("fastest"),strategy=="walk_jog_run",a.intOrNull("walk"),a.intOrNull("jog"),
-                    if(a.has("runToFinish")) a.getBoolean("runToFinish") else null)
-                val plan = tracking.race.preview(request,run)
-                preview = plan
-                previewAt = now()
-                previewTurn = transcript().first
-                val summary = plan.description(run)
-                return message("$summary Say start pacing to confirm.").put("preview",true)
-            }
-            "start_pacing", "stop_pacing" -> {
-                val start = name == "start_pacing"
-                val plan = if (start) requireNotNull(preview?.takeIf { now()-previewAt in 0..120000 && it.runId == run.id }) {
-                    "Preview a fresh race plan for this run first."
-                } else null
-                val (turn,words) = transcript()
-                val phrase = words.trim().trimEnd('.', '!', '?', ',').lowercase()
-                val direct = if (start) phrase in listOf("start pacing","yes start pacing","yes, start pacing","start pacing please")
-                    else phrase in listOf("stop pacing","cancel pacing","stop race guidance")
-                if (direct && turn != lastSpokenMutation && (!start || turn > previewTurn)) lastSpokenMutation = turn
-                else if (!confirmed(CoachProposal(if(start) "Start pacing?" else "Stop pacing?",
-                    plan?.description(run) ?: "Keep recording without pace guidance.", if(start) "Start pacing" else "Stop pacing"))) return declined()
-                checkCurrent()
-                require(live().id == run.id && guidance() === tracking)
-                preview = null
-                if (plan == null) { tracking.race.stop(); return message("Race guidance stopped.") }
-                return message(tracking.race.start(plan,live())).put("active",true)
-            }
-            "set_run_cue","cancel_run_cue","set_pace_watch" -> {
-                require(run.id > 0 && run.status == "Running")
-                val (turn,words) = transcript()
-                require(words.isNotBlank()) { "Please repeat the cue request." }
-                val turnId = turn.toString()
-                if (!cueTurns.permits(turnId)) {
-                    cueTurns.runnerStarted(turnId,run.ms)
-                    cueTurns.transcript(turnId,"runner",words,run.ms)
-                    cueTurns.takeQuestion()
+                "plan_race" -> {
+                    preview = null
+                    val strategy = a.getString("strategy")
+                    require(strategy in listOf("even","walk_jog_run")) { "Which pacing strategy?" }
+                    val request = RaceRequest(a.getString("event"),a.getInt("seconds"),a.optString("origin"),a.optString("clock"),
+                        a.optInt("fastest"),strategy=="walk_jog_run",a.intOrNull("walk"),a.intOrNull("jog"),
+                        if(a.has("runToFinish")) a.getBoolean("runToFinish") else null)
+                    val plan = tracking.race.preview(request,run)
+                    preview = plan
+                    previewAt = now()
+                    previewTurn = transcript().first
+                    val summary = plan.description(run)
+                    return message("$summary Say start pacing to confirm.").put("preview",true)
                 }
-                if (cueRun != run.id) {
-                    cueRun = run.id
-                    cueHandler = RunCueCommands(tracking.cues,run.id)
+                "start_pacing", "stop_pacing" -> {
+                    val start = name == "start_pacing"
+                    val plan = if (start) requireNotNull(preview?.takeIf { now()-previewAt in 0..120000 && it.runId == run.id }) {
+                        "Preview a fresh race plan for this run first."
+                    } else null
+                    val (turn,words) = transcript()
+                    val phrase = words.trim().trimEnd('.', '!', '?', ',').lowercase()
+                    val direct = if (start) phrase in listOf("start pacing","yes start pacing","yes, start pacing","start pacing please")
+                        else phrase in listOf("stop pacing","cancel pacing","stop race guidance")
+                    if (direct && turn != lastSpokenMutation && (!start || turn > previewTurn)) lastSpokenMutation = turn
+                    else if (!confirmed(CoachProposal(if(start) "Start pacing?" else "Stop pacing?",
+                        plan?.description(run) ?: "Keep recording without pace guidance.", if(start) "Start pacing" else "Stop pacing"))) return declined()
+                    checkCurrent()
+                    require(live().id == run.id && guidance() === tracking)
+                    preview = null
+                    if (plan == null) { tracking.race.stop(); return message("Race guidance stopped.") }
+                    return message(tracking.race.start(plan,live())).put("active",true)
                 }
-                return message(cueHandler!!.execute(name,a,live(),cueTurns,turnId))
-            }
-            "training_program" -> {
-                val days = a.getString("weekdays").split(",").map { it.trim().toInt() }
-                require(days.all { it in 1..7 } && days.distinct().size == days.size)
-                val date = LocalDate.parse(a.getString("start"))
-                require(date in LocalDate.now()..LocalDate.now().plusYears(1)) { "Choose a start date within the next year." }
-                val program = RaceTraining(a.getString("event"),date,a.getInt("weeks"),days.sumOf { 1 shl (it-1) },a.getInt("baseMinutes"))
-                val prior = store.settings().first().raceTraining()
-                val summary = program.summary(store.history().first(), LocalDate.now())
-                if (!confirmed(CoachProposal(if (prior == null) "Start a training plan?" else "Replace your ${prior.event} program?",
-                        "${program.event} · $date · ${program.weeks} weeks · ${days.joinToString { java.time.DayOfWeek.of(it).name.take(3) }}\n$summary"))) return declined()
-                require(store.settings().first().raceTraining() == prior) { "Your schedule changed. Review it again." }
-                store.saveRaceTraining(program)
-                return message(summary)
-            }
-            "log_meal" -> {
-                val at = if (a.has("localTime")) a.localMillis() else now()
-                require(at in 1..now()+60000) { "Only log meals already eaten." }
-                val meal = Meal(recordId,at,a.text("food",160),a.text("portion",80,true),a.intOrNull("kcal"),a.intOrNull("proteinGrams"))
-                require((meal.kcal ?: 0) in 0..20000 && (meal.proteinGrams ?: 0) in 0..1000)
-                val detail = listOfNotNull(meal.food,meal.portion.takeIf { it.isNotEmpty() },
-                    java.text.DateFormat.getDateTimeInstance().format(java.util.Date(at)),
-                    meal.kcal?.let { "About $it kcal" },meal.proteinGrams?.let { "About $it g protein" }).joinToString("\n")
-                if (!confirmed(CoachProposal("Log this meal?",detail))) return declined()
-                return saved(store.addMeal(meal))
-            }
-            "remember" -> {
-                val note = a.text("text",300)
-                if (!confirmed(CoachProposal("Remember for ${store.personaRows().persona(profile).name}?",note))) return declined()
-                return saved(store.addMemory(CoachMemory(recordId,profile,note)))
-            }
-            "add_goal" -> {
-                val goal = CoachGoal(recordId,a.text("title",160),a.text("nextStep",300,true).ifBlank{"Choose a first step"})
-                if (!confirmed(CoachProposal(goal.title,"Next step · ${goal.nextStep}"))) return declined()
-                if(!store.addGoal(goal) || store.savedGoal(goal.id)!=goal)return saved(false)
-                return message("Saved in Coach → Goals · ${goal.title}").put("goalId",goal.id)
-            }
-            "check_in", "plan_time" -> {
-                val goal = requireNotNull(store.savedGoal(a.getString("goalId"))) { "Refresh the goal first." }
-                if (name == "plan_time") {
-                    val draft = CalendarDraft(goal.nextStep,a.localMillis(),a.getInt("minutes"))
-                    require(draft.minutes in 5..240 && draft.atMs > now())
-                    val detail = "${goal.nextStep}\n${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(draft.atMs))} · ${draft.minutes} min\nReview the account and save in Calendar."
-                    if (!confirmed(CoachProposal("Open calendar draft?",detail,"Open calendar",calendar=draft))) return declined()
-                    return message("Draft opened. Only the user can save the event.")
+                "set_run_cue","cancel_run_cue","set_pace_watch" -> {
+                    require(run.id > 0 && run.status == "Running")
+                    val (turn,words) = transcript()
+                    require(words.isNotBlank()) { "Please repeat the cue request." }
+                    val turnId = turn.toString()
+                    if (!cueTurns.permits(turnId)) {
+                        cueTurns.runnerStarted(turnId,run.ms)
+                        cueTurns.transcript(turnId,"runner",words,run.ms)
+                        cueTurns.takeQuestion()
+                    }
+                    if (cueRun != run.id) {
+                        cueRun = run.id
+                        cueHandler = RunCueCommands(tracking.cues,run.id)
+                    }
+                    return message(cueHandler!!.execute(name,a,live(),cueTurns,turnId))
                 }
-                val entry = GoalCheckIn(recordId,goal.id,a.getBoolean("completed"),a.text("nextStep",300),a.text("note",300,true))
-                val detail = "${goal.nextStep} · ${if(entry.completed) "Done" else "Skipped"}\n${entry.note}\nNext · ${entry.nextStep}"
-                if (!confirmed(CoachProposal(goal.title,detail))) return declined()
-                return saved(store.checkIn(entry,goal))
+                "training_program" -> {
+                    val days = a.getString("weekdays").split(",").map { it.trim().toInt() }
+                    require(days.all { it in 1..7 } && days.distinct().size == days.size)
+                    val date = LocalDate.parse(a.getString("start"))
+                    require(date in LocalDate.now()..LocalDate.now().plusYears(1)) { "Choose a start date within the next year." }
+                    val program = RaceTraining(a.getString("event"),date,a.getInt("weeks"),days.sumOf { 1 shl (it-1) },a.getInt("baseMinutes"))
+                    val prior = store.settings().first().raceTraining()
+                    val summary = program.summary(store.history().first(), LocalDate.now())
+                    if (!confirmed(CoachProposal(if (prior == null) "Start a training plan?" else "Replace your ${prior.event} program?",
+                            "${program.event} · $date · ${program.weeks} weeks · ${days.joinToString { java.time.DayOfWeek.of(it).name.take(3) }}\n$summary"))) return declined()
+                    require(store.settings().first().raceTraining() == prior) { "Your schedule changed. Review it again." }
+                    store.saveRaceTraining(program)
+                    return message(summary)
+                }
+                "log_meal" -> {
+                    val at = if (a.has("localTime")) a.localMillis() else now()
+                    require(at in 1..now()+60000) { "Only log meals already eaten." }
+                    val meal = Meal(recordId,at,a.text("food",160),a.text("portion",80,true),a.intOrNull("kcal"),a.intOrNull("proteinGrams"))
+                    require((meal.kcal ?: 0) in 0..20000 && (meal.proteinGrams ?: 0) in 0..1000)
+                    val detail = listOfNotNull(meal.food,meal.portion.takeIf { it.isNotEmpty() },
+                        java.text.DateFormat.getDateTimeInstance().format(java.util.Date(at)),
+                        meal.kcal?.let { "About $it kcal" },meal.proteinGrams?.let { "About $it g protein" }).joinToString("\n")
+                    if (!confirmed(CoachProposal("Log this meal?",detail))) return declined()
+                    return saved(store.addMeal(meal))
+                }
+                "remember" -> {
+                    val note = a.text("text",300)
+                    if (!confirmed(CoachProposal("Remember for ${store.personaRows().persona(profile).name}?",note))) return declined()
+                    return saved(store.addMemory(CoachMemory(recordId,profile,note)))
+                }
+                "add_goal" -> {
+                    val goal = CoachGoal(recordId,a.text("title",160),a.text("nextStep",300,true).ifBlank{"Choose a first step"})
+                    if (!confirmed(CoachProposal(goal.title,"Next step · ${goal.nextStep}"))) return declined()
+                    if(!store.addGoal(goal) || store.savedGoal(goal.id)!=goal)return saved(false)
+                    return message("Saved in Coach → Goals · ${goal.title}").put("goalId",goal.id)
+                }
+                "check_in", "plan_time" -> {
+                    val goal = requireNotNull(store.savedGoal(a.getString("goalId"))) { "Refresh the goal first." }
+                    if (name == "plan_time") {
+                        val draft = CalendarDraft(goal.nextStep,a.localMillis(),a.getInt("minutes"))
+                        require(draft.minutes in 5..240 && draft.atMs > now())
+                        val detail = "${goal.nextStep}\n${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(draft.atMs))} · ${draft.minutes} min\nReview the account and save in Calendar."
+                        if (!confirmed(CoachProposal("Open calendar draft?",detail,"Open calendar",calendar=draft))) return declined()
+                        return message("Draft opened. Only the user can save the event.")
+                    }
+                    val entry = GoalCheckIn(recordId,goal.id,a.getBoolean("completed"),a.text("nextStep",300),a.text("note",300,true))
+                    val detail = "${goal.nextStep} · ${if(entry.completed) "Done" else "Skipped"}\n${entry.note}\nNext · ${entry.nextStep}"
+                    if (!confirmed(CoachProposal(goal.title,detail))) return declined()
+                    return saved(store.checkIn(entry,goal))
+                }
+                else -> return errorResult("Unknown tool.")
             }
-            else -> return errorResult("Unknown tool.")
         }
+        val result = execute()
+        claimedTurn?.let { if (!result.has("error")) actions[name] = it }
+        return result
     }
 
     private fun RacePlan.description(run: Live): String {

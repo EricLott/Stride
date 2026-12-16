@@ -36,7 +36,13 @@ internal class GeminiLive(
     private val played: (DueRunCue) -> Unit = {},
     private val caption: (String) -> Unit = {},
     private val runnerCaption: (String) -> Unit = {},
-    private val cueValid: (DueRunCue) -> Boolean = { true }
+    private val cueValid: (DueRunCue) -> Boolean = { true },
+    private val httpClient: OkHttpClient = client,
+    private val socketRequest: (String) -> Request = GeminiLiveProtocol::request,
+    private val audioFactory: (Context, Boolean) -> LiveAudioSession = ::GeminiLiveAudio,
+    private val tokenProvider: (suspend () -> String)? = null,
+    private val cuePollMs: Long = 500L,
+    private val retryBaseMs: Long = 1000L
 ) {
     private val calls = GeminiLiveCalls(tool)
     private var handle: String? = null
@@ -54,13 +60,13 @@ internal class GeminiLive(
             connectedAt = 0
             val resuming = handle != null && now - issuedAt < 27 * 60_000L
             try {
-                val audio = GeminiLiveAudio(context, headset)
+                val audio = audioFactory(context, headset)
                 audio.checkPermission()
                 val config = session()
                 calls.deep=config.voice.deep
                 if (!resuming) {
                     handle = null
-                    token = provision()
+                    token = tokenProvider?.invoke() ?: provision()
                     issuedAt = now
                 }
                 ensureActive()
@@ -83,7 +89,7 @@ internal class GeminiLive(
                     break
                 }
                 status("Reconnecting…")
-                delay(1000L shl failures++)
+                delay(retryBaseMs shl failures++)
             } catch (_: Exception) {
                 status("Coach unavailable · check audio and Gemini setup")
                 break
@@ -101,7 +107,7 @@ internal class GeminiLive(
             .header("Authorization", "Bearer $pairing")
             .post("{}".toRequestBody("application/json".toMediaType())).build()
         return suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(request)
+            val call = httpClient.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) = continuation.resumeWithException(e)
@@ -130,8 +136,8 @@ internal class GeminiLive(
         }
     }
 
-    private suspend fun connect(config: GeminiLiveSetup, audio: GeminiLiveAudio) {
-        val socket = GeminiLiveSocket(client, GeminiLiveProtocol.request(token), GeminiLiveProtocol.setup(config, handle))
+    private suspend fun connect(config: GeminiLiveSetup, audio: LiveAudioSession) {
+        val socket = GeminiLiveSocket(httpClient, socketRequest(token), GeminiLiveProtocol.setup(config, handle))
         try {
             socket.awaitSetup()
             connectedAt = now
@@ -153,7 +159,7 @@ internal class GeminiLive(
                     }
                     launch {
                         while (isActive) {
-                            delay(500)
+                            delay(cuePollMs)
                             val cue=nextCue()
                             turns.tick(cue, calls.pending) { frame ->
                                 socket.send(frame)

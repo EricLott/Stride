@@ -20,13 +20,15 @@ internal class ResearchSpeaker(
     private val headFrames:()->Long,
     private val write:(ByteArray,Int,Int)->Int,
     private val flush:()->Unit,
-    private val clockMs:()->Long={System.nanoTime()/1_000_000L}
+    private val clockMs:()->Long={System.nanoTime()/1_000_000L},
+    private val maxBufferFrames:Long=MAX_BUFFER_FRAMES
 ) {
-    constructor(track:AudioTrack):this(
+    constructor(track:AudioTrack, maxBufferFrames:Long=MAX_BUFFER_FRAMES):this(
         {track.playbackHeadPosition.toLong() and 0xffffffffL},
         {bytes,offset,size -> track.write(bytes,offset,size,AudioTrack.WRITE_NON_BLOCKING)},
         {track.pause(); track.flush(); track.play()},
-        SystemClock::elapsedRealtime
+        SystemClock::elapsedRealtime,
+        maxBufferFrames
     ) {
         // Keep the route's buffer capacity for jitter, but allow streaming to start with 60 ms.
         if(Build.VERSION.SDK_INT>=31)track.setStartThresholdInFrames(minOf(track.startThresholdInFrames,1440))
@@ -45,7 +47,7 @@ internal class ResearchSpeaker(
     @Synchronized fun offer(reply:ReplyAudio,audio:ByteArray):Boolean {
         if(closed || audio.isEmpty() || audio.size%2!=0)return false
         val frames=audio.size/2
-        if(enqueuedFrames-headFrames()+frames>MAX_BUFFER_FRAMES)return false
+        if(enqueuedFrames-headFrames()+frames>maxBufferFrames)return false
         if(!queue.trySend(Chunk(generation,audio)).isSuccess)return false
         val last=segments.lastOrNull()
         if(last?.reply?.id==reply.id)last.end+=frames
@@ -119,6 +121,6 @@ internal class ResearchSpeaker(
     }
 
     companion object {
-        private const val MAX_BUFFER_FRAMES=24_000*24
+        internal const val MAX_BUFFER_FRAMES=24_000L*24
     }
 }

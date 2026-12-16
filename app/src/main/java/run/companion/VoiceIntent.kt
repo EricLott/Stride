@@ -9,17 +9,22 @@ internal fun voiceIntent(name:String,args:JSONObject,transcript:String):Boolean 
     if(text.isBlank() || has("don't|do not|never|not yet|no need|cancel that|don't want|should i|what if|pretend|hypothetically|did you|why did|not asking|how (?:do|can) i|without|instead of starting|stop asking"))return false
     return when(name){
         "control_workout" -> {
-            val target="(?:a |the |my |this |our |another |new |gps |current |outdoor |walking |running )*(?:workout|run|walk|activity|tracking|recording|exercise|session|jog)"
-            val verb=when(args.optString("action").lowercase()){
+            val mod = "(?:a|an|the|my|this|our|another|new|current|that|gps|outdoor|morning|evening|afternoon|quick|short|long|easy|tempo|recovery|base|steady|guided|practice|test|walking|running|jogging|half|marathon|[0-9]+(?:\\.[0-9]+)?(?:k|km|mi)?|[0-9]+-?(?:k|km|mile|minute|min))"
+            val target = "(?:$mod +){0,4}(?:workout|run|walk|activity|tracking|recording|exercise|session|jog)"
+            val action = args.optString("action").lowercase()
+            val verb = when (action) {
                 "start" -> "start|begin|record|track"
                 "resume" -> "resume|unpause|continue|restart"
                 "pause" -> "pause"
-                "finish" -> "finish|end|stop|save and finish"
+                "finish" -> "finish|end|stop|save and finish|save and end|save and stop"
                 else -> return false
             }
-            val clean=text.trimEnd('.','?','!',' ', ',')
+            val saveFinish = action == "finish" && has("save +$target")
+            val lead = "(?:(?:ok|okay|alright|well|so|hey|hi|stride|coach|river|scout|cedar|blaze|please|can you|could you|let's|lets)[,! ]+)*"
+            val clean = text.trimEnd('.', '?', '!', ' ', ',')
             !has("when|later|tomorrow|in [0-9]+|before|after|if") &&
-                (has("(?:$verb) +$target") || clean.matches(Regex("""(?:please )?(?:$verb)(?: now| please)?""")))
+                (has("(?:$verb) +$target") || saveFinish ||
+                    clean.matches(Regex("""$lead(?:$verb)(?: it| now| please){0,2}""")))
         }
         "add_goal" -> has("goal|target|resolution|habit|objective") && has("create|make|add|set|save|log|record|start|new|my goal is")
         "set_training_target" -> has("set|change|make|adjust|add|update|aim|target|goal") && has("weekly|monthly|yearly|week|month|year")
