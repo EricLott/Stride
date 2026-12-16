@@ -1,0 +1,11 @@
+.gradle/
+local.properties
+**/build/
+*.keystore
+.env
+node_modules/
+.env.*
+!.env.example
+*.jks
+*.fba
+setup-evidence/run-transcripts/

@@ -1,0 +1,11 @@
+<svg>
+  <rect width="100%" height="100%" fill="#102B2A" />
+  <text x="50%" y="43" text-anchor="middle" font-family="System-Bold" font-size="23" fill="#9CE8CB">Stride Pulse</text>
+  <text id="rate" x="50%" y="149" text-anchor="middle" font-family="System-Bold" font-size="92" fill="#FFFFFF">—</text>
+  <text x="50%" y="181" text-anchor="middle" font-size="22" fill="#B5CCC5">beats per minute</text>
+  <text id="status" x="50%" y="225" text-anchor="middle" font-size="23" fill="#FFFFFF">Ready to start</text>
+  <g id="toggle" pointer-events="visible">
+    <rect x="29" y="245" width="242" height="45" rx="18" ry="18" fill="#9CE8CB" />
+    <text id="action" x="50%" y="275" text-anchor="middle" font-family="System-Bold" font-size="23" fill="#102B2A">Start sharing</text>
+  </g>
+</svg>

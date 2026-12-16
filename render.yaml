@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: stride-companion
+    runtime: node
+    plan: starter
+    buildCommand: node --check backend/server.mjs
+    startCommand: node backend/server.mjs
+    healthCheckPath: /health
+    envVars:
+      # For live voice and decisions, also set OPENAI_API_KEY in Render.
+      - key: FITBIT_WRITE_TOKEN
+        generateValue: true
+      - key: DEVICE_TOKEN
+        generateValue: true

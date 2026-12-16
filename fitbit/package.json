@@ -1,0 +1,17 @@
+{
+  "name": "stride-pulse",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": { "build": "fitbit-build" },
+  "devDependencies": { "@fitbit/sdk": "4.3.2" },
+  "fitbit": {
+    "appUUID": "640a618f-3c8f-4558-8383-871f2b26afdc",
+    "appType": "app",
+    "appDisplayName": "Stride Pulse",
+    "iconFile": "resources/icon.png",
+    "wipeColor": "#113833",
+    "requestedPermissions": ["access_heart_rate", "access_internet"],
+    "buildTargets": ["mira"],
+    "i18n": { "en-US": { "name": "Stride Pulse" } }
+  }
+}
